@@ -71,6 +71,42 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
+// =====================
+// ROOMS (directorio simple en memoria para matchmaking)
+// =====================
+// No usa Mongo: solo mantiene salas vivas por unos segundos.
+// El host hace heartbeat; los clientes consultan la lista.
+const ROOMS_TTL_MS = 15000;
+const rooms = new Map(); // code -> room
+
+function cleanRoomCode(value) {
+  return String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+}
+
+function cleanRoomName(value) {
+  return String(value || 'Jugador').trim().slice(0, 24) || 'Jugador';
+}
+
+function pruneRooms() {
+  const now = Date.now();
+  for (const [code, room] of rooms.entries()) {
+    if (!room || (now - room.ts) > ROOMS_TTL_MS) {
+      rooms.delete(code);
+    }
+  }
+}
+
+function publicRoom(room) {
+  return {
+    code: room.code,
+    name: room.name,
+    port: room.port,
+    players: room.players,
+    address: room.address || '',
+    ts: room.ts
+  };
+}
+
 function publicUser(doc) {
   return {
     id: String(doc._id),
@@ -226,6 +262,47 @@ app.post('/inventory', auth, async (req, res) => {
 // --- Salud del servicio ---
 app.get('/health', (req, res) => {
   res.json({ ok: true, mongo: Boolean(users) });
+});
+
+// ---- Rooms ----
+app.post('/rooms/announce', (req, res) => {
+  const code = cleanRoomCode(req.body && req.body.code);
+  const name = cleanRoomName(req.body && req.body.name);
+  const port = parseInt((req.body && req.body.port) || 8911, 10);
+  const players = Math.max(1, Math.min(2, parseInt((req.body && req.body.players) || 1, 10)));
+  const address = String((req.body && req.body.address) || '').trim().slice(0, 80);
+
+  if (code.length !== 6) {
+    return res.status(400).json({ ok: false, error: 'Codigo de sala invalido.' });
+  }
+
+  pruneRooms();
+  rooms.set(code, {
+    code,
+    name,
+    port: Number.isFinite(port) ? port : 8911,
+    players,
+    address,
+    ts: Date.now()
+  });
+
+  return res.json({ ok: true });
+});
+
+app.get('/rooms', (_req, res) => {
+  pruneRooms();
+  const list = Array.from(rooms.values())
+    .sort((a, b) => b.ts - a.ts)
+    .map(publicRoom);
+  res.json({ ok: true, rooms: list });
+});
+
+app.post('/rooms/close', (req, res) => {
+  const code = cleanRoomCode(req.body && req.body.code);
+  if (code) {
+    rooms.delete(code);
+  }
+  res.json({ ok: true });
 });
 
 // ============================================================
